@@ -110,6 +110,6 @@ GPL-3.0-or-later。詳細は [LICENSE](LICENSE) を参照してください。
 
 BonCasLink 互換プロトコルを生み出し、長年にわたって維持・改良してきた DTV コミュニティの皆さまに感謝します。
 
-## ソフトウェア CAS との併用
+## 追加の PC/SC ライブラリ
 
-`[CardReader]` の `SoftCasLibrary=` に PC/SC 互換 DLL を指定すると、そのリーダーが `softcas:<名前>` として追加されます（相対パスは INI のフォルダ基準）。`BCAS=softcas:<名前>` で B-CAS 要求だけを割り当てられます。DLL は exe と同じフォルダに置かず、サブフォルダに置いてください（Windows が起動時の `WinSCard.dll` として読み込み、起動に失敗します）。
+exe のフォルダの下に `cardlib\winscard.dll`（PC/SC 互換 DLL と、その設定ファイル）を置くと、そのリーダーが OS のリーダーと並んで一覧に出ます。`--list-readers` に表示される名前をそのまま `BCAS=` / `ACAS=` に指定してください。DLL は exe と同じフォルダには置かないでください。

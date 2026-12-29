@@ -94,7 +94,7 @@ mod dynamic_pcsc {
             let disconnect = *library
                 .get::<Disconnect>(b"SCardDisconnect\0")
                 .map_err(|e| e.to_string())?;
-            // Software CAS libraries may not implement transactions.
+            // Software card libraries may not implement transactions.
             let begin = library
                 .get::<Begin>(b"SCardBeginTransaction\0")
                 .ok()
@@ -155,7 +155,7 @@ mod dynamic_pcsc {
             // SAFETY: The administrator names this file as a PC/SC-compatible library.
             unsafe { Api::load(path) }
                 .map(|api| Self { api })
-                .map_err(|e| format!("Cannot load SoftCAS library {}: {e}", path.display()))
+                .map_err(|e| format!("Cannot load PC/SC library {}: {e}", path.display()))
         }
 
         pub fn source(&self) -> &Path {
@@ -297,10 +297,6 @@ mod dynamic_pcsc {
                 protocol: self.protocol,
                 length: std::mem::size_of::<IoRequest>() as Dword,
             };
-            let mut receive_pci = IoRequest {
-                protocol: 0,
-                length: 0,
-            };
             let mut response = [0u8; 4096];
             let mut response_length = response.len() as Dword;
             // SAFETY: Input pointers reference live slices/structs, output pointers reference writable
@@ -311,7 +307,8 @@ mod dynamic_pcsc {
                     &send_pci,
                     apdu.as_ptr(),
                     apdu.len() as Dword,
-                    &mut receive_pci,
+                    // The receive PCI is optional; Windows rejects a zero-length one.
+                    std::ptr::null_mut(),
                     response.as_mut_ptr(),
                     &mut response_length,
                 )
@@ -473,7 +470,7 @@ mod dynamic_pcsc {
             let disconnect = *library
                 .get::<Disconnect>(b"SCardDisconnect\0")
                 .map_err(|e| e.to_string())?;
-            // Software CAS libraries may not implement transactions.
+            // Software card libraries may not implement transactions.
             let begin = library
                 .get::<Begin>(b"SCardBeginTransaction\0")
                 .ok()
@@ -534,7 +531,7 @@ mod dynamic_pcsc {
             // SAFETY: The administrator names this file as a PC/SC-compatible library.
             unsafe { Api::load(path) }
                 .map(|api| Self { api })
-                .map_err(|e| format!("Cannot load SoftCAS library {}: {e}", path.display()))
+                .map_err(|e| format!("Cannot load PC/SC library {}: {e}", path.display()))
         }
         pub fn source(&self) -> &Path {
             &self.api.source
@@ -673,10 +670,6 @@ mod dynamic_pcsc {
                 protocol: self.protocol,
                 length: std::mem::size_of::<IoRequest>() as Dword,
             };
-            let mut receive_pci = IoRequest {
-                protocol: 0,
-                length: 0,
-            };
             let mut response = [0u8; 4096];
             let mut response_length = response.len() as Dword;
             // SAFETY: Input pointers reference live slices/structs, output pointers reference writable
@@ -687,7 +680,8 @@ mod dynamic_pcsc {
                     &send_pci,
                     apdu.as_ptr(),
                     apdu.len() as Dword,
-                    &mut receive_pci,
+                    // The receive PCI is optional; Windows rejects a zero-length one.
+                    std::ptr::null_mut(),
                     response.as_mut_ptr(),
                     &mut response_length,
                 )
@@ -740,35 +734,39 @@ pub trait Backend: Send + Sync {
         session.transmit(apdu)
     }
 }
-pub const SOFTCAS_PREFIX: &str = "softcas:";
-
-/// Adds the readers of a software CAS library, prefixed with `softcas:`, to another backend.
+/// Lists the readers of an additional PC/SC library alongside those of another backend.
+/// Names are passed through unchanged so they can be copied into the configuration.
 pub struct DualBackend {
     primary: Arc<dyn Backend>,
-    soft: Arc<dyn Backend>,
+    extra: Arc<dyn Backend>,
 }
 impl DualBackend {
-    pub fn new(primary: Arc<dyn Backend>, soft: Arc<dyn Backend>) -> Self {
-        Self { primary, soft }
+    pub fn new(primary: Arc<dyn Backend>, extra: Arc<dyn Backend>) -> Self {
+        Self { primary, extra }
     }
 }
 impl Backend for DualBackend {
     fn readers(&self) -> Result<Vec<String>> {
-        let soft = self.soft.readers()?;
-        // A stopped smart card service must not take the software CAS down with it.
+        let extra = self.extra.readers()?;
+        // A stopped smart card service must not take the other readers down with it.
         let mut names = self.primary.readers().unwrap_or_default();
-        names.extend(soft.into_iter().map(|n| format!("{SOFTCAS_PREFIX}{n}")));
+        names.retain(|n| !extra.contains(n));
+        names.extend(extra);
         Ok(names)
     }
     fn open(&self, name: &str) -> Result<Box<dyn Card>> {
-        match name.strip_prefix(SOFTCAS_PREFIX) {
-            Some(name) => self.soft.open(name),
-            None => self.primary.open(name),
+        if self.extra.readers()?.iter().any(|n| n == name) {
+            self.extra.open(name)
+        } else {
+            self.primary.open(name)
         }
     }
 }
+/// The additional library is picked up from this path below the executable's directory.
+/// It cannot sit next to the executable: Windows would load it as the system WinSCard.dll.
+pub const EXTRA_LIBRARY: [&str; 2] = ["cardlib", "winscard.dll"];
 #[cfg(any(unix, windows))]
-pub fn load_softcas(path: &std::path::Path) -> Result<Arc<dyn Backend>> {
+pub fn load_extra_library(path: &std::path::Path) -> Result<Arc<dyn Backend>> {
     Ok(Arc::new(dynamic_pcsc::Backend::load(path)?))
 }
 pub struct NativeBackend {
