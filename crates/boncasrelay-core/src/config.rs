@@ -10,6 +10,7 @@ pub struct Config {
     pub address: IpAddr,
     pub port: u16,
     pub pins: [String; 2],
+    pub softcas: Option<PathBuf>,
     pub fixed: BTreeMap<u16, String>,
     pub allow: Vec<IpNet>,
     pub verbose: bool,
@@ -28,6 +29,7 @@ impl Default for Config {
             address: IpAddr::from([0, 0, 0, 0]),
             port: 6900,
             pins: Default::default(),
+            softcas: None,
             fixed: Default::default(),
             allow: vec![],
             verbose: false,
@@ -64,7 +66,13 @@ impl Config {
     pub fn load_file(&mut self, path: &Path) -> Result<()> {
         let text = std::fs::read_to_string(path)
             .map_err(|e| format!("Cannot read config: {}: {e}", path.display()))?;
-        self.apply_ini(&text)
+        self.apply_ini(&text)?;
+        // Services start in System32, so resolve against the INI file's directory.
+        if let Some(library) = self.softcas.as_mut().filter(|p| p.is_relative()) {
+            let full = std::path::absolute(path).map_err(|e| e.to_string())?;
+            *library = full.parent().unwrap_or(Path::new(".")).join(&*library);
+        }
+        Ok(())
     }
     pub fn apply_ini(&mut self, text: &str) -> Result<()> {
         let mut section = "";
@@ -107,6 +115,9 @@ impl Config {
                 ("General", "Allow") => self.allow.push(cidr(value)?),
                 ("CardReader", "BCAS") => self.pins[0] = value.into(),
                 ("CardReader", "ACAS") => self.pins[1] = value.into(),
+                ("CardReader", "SoftCasLibrary") => {
+                    self.softcas = (!value.is_empty()).then(|| value.into())
+                }
                 ("CardPort", _) => {
                     self.fixed.insert(port(key)?, value.into());
                 }
@@ -239,10 +250,14 @@ impl Config {
         }
         write!(
             file,
-            "[CardReader]\nBCAS={}\nACAS={}\n[CardPort]\n",
+            "[CardReader]\nBCAS={}\nACAS={}\n",
             self.pins[0], self.pins[1]
         )
         .map_err(|e| e.to_string())?;
+        if let Some(library) = &self.softcas {
+            writeln!(file, "SoftCasLibrary={}", library.display()).map_err(|e| e.to_string())?;
+        }
+        writeln!(file, "[CardPort]").map_err(|e| e.to_string())?;
         for (port, name) in &self.fixed {
             writeln!(file, "{port}={name}").map_err(|e| e.to_string())?;
         }

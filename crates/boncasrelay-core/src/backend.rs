@@ -66,8 +66,8 @@ mod dynamic_pcsc {
         list_readers: ListReaders,
         connect: Connect,
         disconnect: Disconnect,
-        begin: Begin,
-        end: End,
+        begin: Option<Begin>,
+        end: Option<End>,
         transmit: Transmit,
         source: PathBuf,
     }
@@ -94,12 +94,15 @@ mod dynamic_pcsc {
             let disconnect = *library
                 .get::<Disconnect>(b"SCardDisconnect\0")
                 .map_err(|e| e.to_string())?;
-            let begin = *library
+            // Software CAS libraries may not implement transactions.
+            let begin = library
                 .get::<Begin>(b"SCardBeginTransaction\0")
-                .map_err(|e| e.to_string())?;
-            let end = *library
+                .ok()
+                .map(|f| *f);
+            let end = library
                 .get::<End>(b"SCardEndTransaction\0")
-                .map_err(|e| e.to_string())?;
+                .ok()
+                .map(|f| *f);
             let transmit = *library
                 .get::<Transmit>(b"SCardTransmit\0")
                 .map_err(|e| e.to_string())?;
@@ -140,10 +143,19 @@ mod dynamic_pcsc {
                 // SAFETY: Candidate paths are loaded only as PC/SC libraries; Api retains the library
                 // for as long as any copied function pointer can be called.
                 if let Ok(api) = unsafe { Api::load(&path) } {
-                    return Some(Self { api });
+                    if api.begin.is_some() && api.end.is_some() {
+                        return Some(Self { api });
+                    }
                 }
             }
             None
+        }
+
+        pub fn load(path: &Path) -> Result<Self> {
+            // SAFETY: The administrator names this file as a PC/SC-compatible library.
+            unsafe { Api::load(path) }
+                .map(|api| Self { api })
+                .map_err(|e| format!("Cannot load SoftCAS library {}: {e}", path.display()))
         }
 
         pub fn source(&self) -> &Path {
@@ -250,7 +262,10 @@ mod dynamic_pcsc {
     impl Card for DynamicCard {
         fn session(&mut self) -> Result<Box<dyn Session + '_>> {
             // SAFETY: `card` is a live handle owned by this DynamicCard.
-            let status = unsafe { (self.api.begin)(self.card) };
+            let status = self
+                .api
+                .begin
+                .map_or(0, |begin| unsafe { begin(self.card) });
             if status != 0 {
                 return Err(format!("PC/SC error: 0x{:08x}", status as u32));
             }
@@ -269,8 +284,10 @@ mod dynamic_pcsc {
     impl Drop for DynamicSession {
         fn drop(&mut self) {
             // SAFETY: `card` has an active transaction begun before this session was created.
-            unsafe {
-                (self.api.end)(self.card, 0);
+            if let Some(end) = self.api.end {
+                unsafe {
+                    end(self.card, 0);
+                }
             }
         }
     }
@@ -428,8 +445,8 @@ mod dynamic_pcsc {
         list_readers: ListReaders,
         connect: Connect,
         disconnect: Disconnect,
-        begin: Begin,
-        end: End,
+        begin: Option<Begin>,
+        end: Option<End>,
         transmit: Transmit,
         source: PathBuf,
     }
@@ -456,12 +473,15 @@ mod dynamic_pcsc {
             let disconnect = *library
                 .get::<Disconnect>(b"SCardDisconnect\0")
                 .map_err(|e| e.to_string())?;
-            let begin = *library
+            // Software CAS libraries may not implement transactions.
+            let begin = library
                 .get::<Begin>(b"SCardBeginTransaction\0")
-                .map_err(|e| e.to_string())?;
-            let end = *library
+                .ok()
+                .map(|f| *f);
+            let end = library
                 .get::<End>(b"SCardEndTransaction\0")
-                .map_err(|e| e.to_string())?;
+                .ok()
+                .map(|f| *f);
             let transmit = *library
                 .get::<Transmit>(b"SCardTransmit\0")
                 .map_err(|e| e.to_string())?;
@@ -502,10 +522,19 @@ mod dynamic_pcsc {
                 // SAFETY: Candidate paths are loaded only as PC/SC libraries; Api retains the library
                 // for as long as any copied function pointer can be called.
                 if let Ok(api) = unsafe { Api::load(&path) } {
-                    return Some(Self { api });
+                    if api.begin.is_some() && api.end.is_some() {
+                        return Some(Self { api });
+                    }
                 }
             }
             None
+        }
+
+        pub fn load(path: &Path) -> Result<Self> {
+            // SAFETY: The administrator names this file as a PC/SC-compatible library.
+            unsafe { Api::load(path) }
+                .map(|api| Self { api })
+                .map_err(|e| format!("Cannot load SoftCAS library {}: {e}", path.display()))
         }
         pub fn source(&self) -> &Path {
             &self.api.source
@@ -609,7 +638,10 @@ mod dynamic_pcsc {
     impl Card for DynamicCard {
         fn session(&mut self) -> Result<Box<dyn Session + '_>> {
             // SAFETY: `card` is a live handle owned by this DynamicCard.
-            let status = unsafe { (self.api.begin)(self.card) };
+            let status = self
+                .api
+                .begin
+                .map_or(0, |begin| unsafe { begin(self.card) });
             if status != 0 {
                 return Err(format!("PC/SC error: 0x{:08x}", status as u32));
             }
@@ -628,8 +660,10 @@ mod dynamic_pcsc {
     impl Drop for DynamicSession {
         fn drop(&mut self) {
             // SAFETY: `card` has an active transaction begun before this session was created.
-            unsafe {
-                (self.api.end)(self.card, 0);
+            if let Some(end) = self.api.end {
+                unsafe {
+                    end(self.card, 0);
+                }
             }
         }
     }
@@ -705,6 +739,37 @@ pub trait Backend: Send + Sync {
     fn probe(&self, session: &mut dyn Session, apdu: &[u8]) -> Result<Vec<u8>> {
         session.transmit(apdu)
     }
+}
+pub const SOFTCAS_PREFIX: &str = "softcas:";
+
+/// Adds the readers of a software CAS library, prefixed with `softcas:`, to another backend.
+pub struct DualBackend {
+    primary: Arc<dyn Backend>,
+    soft: Arc<dyn Backend>,
+}
+impl DualBackend {
+    pub fn new(primary: Arc<dyn Backend>, soft: Arc<dyn Backend>) -> Self {
+        Self { primary, soft }
+    }
+}
+impl Backend for DualBackend {
+    fn readers(&self) -> Result<Vec<String>> {
+        let soft = self.soft.readers()?;
+        // A stopped smart card service must not take the software CAS down with it.
+        let mut names = self.primary.readers().unwrap_or_default();
+        names.extend(soft.into_iter().map(|n| format!("{SOFTCAS_PREFIX}{n}")));
+        Ok(names)
+    }
+    fn open(&self, name: &str) -> Result<Box<dyn Card>> {
+        match name.strip_prefix(SOFTCAS_PREFIX) {
+            Some(name) => self.soft.open(name),
+            None => self.primary.open(name),
+        }
+    }
+}
+#[cfg(any(unix, windows))]
+pub fn load_softcas(path: &std::path::Path) -> Result<Arc<dyn Backend>> {
+    Ok(Arc::new(dynamic_pcsc::Backend::load(path)?))
 }
 pub struct NativeBackend {
     #[cfg(any(unix, windows))]

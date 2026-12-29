@@ -109,3 +109,7 @@ python3 tests/server_limits.py target/release/boncasrelay
 GPL-3.0-or-later。詳細は [LICENSE](LICENSE) を参照してください。
 
 BonCasLink 互換プロトコルを生み出し、長年にわたって維持・改良してきた DTV コミュニティの皆さまに感謝します。
+
+## ソフトウェア CAS との併用
+
+`[CardReader]` の `SoftCasLibrary=` に PC/SC 互換 DLL を指定すると、そのリーダーが `softcas:<名前>` として追加されます（相対パスは INI のフォルダ基準）。`BCAS=softcas:<名前>` で B-CAS 要求だけを割り当てられます。DLL は exe と同じフォルダに置かず、サブフォルダに置いてください（Windows が起動時の `WinSCard.dll` として読み込み、起動に失敗します）。

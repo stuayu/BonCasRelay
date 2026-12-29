@@ -3,8 +3,10 @@ mod control;
 #[cfg(feature = "tray")]
 mod tray;
 mod web;
+#[cfg(any(unix, windows))]
+use boncasrelay_core::backend::load_softcas;
 use boncasrelay_core::{
-    backend::{Backend, MockBackend, NativeBackend, Session},
+    backend::{Backend, DualBackend, MockBackend, NativeBackend, Session},
     classify,
     config::Config,
     frame, is_auth,
@@ -258,7 +260,16 @@ fn setup(c: Config) -> Result<Option<Arc<Control>>> {
         if let Some(path) = native.detected_library() {
             state.log(format!("Detected PC/SC library: {}", path.display()));
         }
-        Arc::new(native)
+        let native: Arc<dyn Backend> = Arc::new(native);
+        match &c.softcas {
+            #[cfg(any(unix, windows))]
+            Some(path) => {
+                let soft = load_softcas(path)?;
+                state.log(format!("Loaded SoftCAS library: {}", path.display()));
+                Arc::new(DualBackend::new(native, soft))
+            }
+            _ => native,
+        }
     };
     if c.list {
         match backend.readers() {
