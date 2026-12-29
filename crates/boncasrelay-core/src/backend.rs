@@ -66,8 +66,8 @@ mod dynamic_pcsc {
         list_readers: ListReaders,
         connect: Connect,
         disconnect: Disconnect,
-        begin: Begin,
-        end: End,
+        begin: Option<Begin>,
+        end: Option<End>,
         transmit: Transmit,
         source: PathBuf,
     }
@@ -94,12 +94,15 @@ mod dynamic_pcsc {
             let disconnect = *library
                 .get::<Disconnect>(b"SCardDisconnect\0")
                 .map_err(|e| e.to_string())?;
-            let begin = *library
+            // Software card libraries may not implement transactions.
+            let begin = library
                 .get::<Begin>(b"SCardBeginTransaction\0")
-                .map_err(|e| e.to_string())?;
-            let end = *library
+                .ok()
+                .map(|f| *f);
+            let end = library
                 .get::<End>(b"SCardEndTransaction\0")
-                .map_err(|e| e.to_string())?;
+                .ok()
+                .map(|f| *f);
             let transmit = *library
                 .get::<Transmit>(b"SCardTransmit\0")
                 .map_err(|e| e.to_string())?;
@@ -140,10 +143,19 @@ mod dynamic_pcsc {
                 // SAFETY: Candidate paths are loaded only as PC/SC libraries; Api retains the library
                 // for as long as any copied function pointer can be called.
                 if let Ok(api) = unsafe { Api::load(&path) } {
-                    return Some(Self { api });
+                    if api.begin.is_some() && api.end.is_some() {
+                        return Some(Self { api });
+                    }
                 }
             }
             None
+        }
+
+        pub fn load(path: &Path) -> Result<Self> {
+            // SAFETY: The administrator names this file as a PC/SC-compatible library.
+            unsafe { Api::load(path) }
+                .map(|api| Self { api })
+                .map_err(|e| format!("Cannot load PC/SC library {}: {e}", path.display()))
         }
 
         pub fn source(&self) -> &Path {
@@ -250,7 +262,10 @@ mod dynamic_pcsc {
     impl Card for DynamicCard {
         fn session(&mut self) -> Result<Box<dyn Session + '_>> {
             // SAFETY: `card` is a live handle owned by this DynamicCard.
-            let status = unsafe { (self.api.begin)(self.card) };
+            let status = self
+                .api
+                .begin
+                .map_or(0, |begin| unsafe { begin(self.card) });
             if status != 0 {
                 return Err(format!("PC/SC error: 0x{:08x}", status as u32));
             }
@@ -269,8 +284,10 @@ mod dynamic_pcsc {
     impl Drop for DynamicSession {
         fn drop(&mut self) {
             // SAFETY: `card` has an active transaction begun before this session was created.
-            unsafe {
-                (self.api.end)(self.card, 0);
+            if let Some(end) = self.api.end {
+                unsafe {
+                    end(self.card, 0);
+                }
             }
         }
     }
@@ -279,10 +296,6 @@ mod dynamic_pcsc {
             let send_pci = IoRequest {
                 protocol: self.protocol,
                 length: std::mem::size_of::<IoRequest>() as Dword,
-            };
-            let mut receive_pci = IoRequest {
-                protocol: 0,
-                length: 0,
             };
             let mut response = [0u8; 4096];
             let mut response_length = response.len() as Dword;
@@ -294,7 +307,8 @@ mod dynamic_pcsc {
                     &send_pci,
                     apdu.as_ptr(),
                     apdu.len() as Dword,
-                    &mut receive_pci,
+                    // The receive PCI is optional; Windows rejects a zero-length one.
+                    std::ptr::null_mut(),
                     response.as_mut_ptr(),
                     &mut response_length,
                 )
@@ -428,8 +442,8 @@ mod dynamic_pcsc {
         list_readers: ListReaders,
         connect: Connect,
         disconnect: Disconnect,
-        begin: Begin,
-        end: End,
+        begin: Option<Begin>,
+        end: Option<End>,
         transmit: Transmit,
         source: PathBuf,
     }
@@ -456,12 +470,15 @@ mod dynamic_pcsc {
             let disconnect = *library
                 .get::<Disconnect>(b"SCardDisconnect\0")
                 .map_err(|e| e.to_string())?;
-            let begin = *library
+            // Software card libraries may not implement transactions.
+            let begin = library
                 .get::<Begin>(b"SCardBeginTransaction\0")
-                .map_err(|e| e.to_string())?;
-            let end = *library
+                .ok()
+                .map(|f| *f);
+            let end = library
                 .get::<End>(b"SCardEndTransaction\0")
-                .map_err(|e| e.to_string())?;
+                .ok()
+                .map(|f| *f);
             let transmit = *library
                 .get::<Transmit>(b"SCardTransmit\0")
                 .map_err(|e| e.to_string())?;
@@ -502,10 +519,19 @@ mod dynamic_pcsc {
                 // SAFETY: Candidate paths are loaded only as PC/SC libraries; Api retains the library
                 // for as long as any copied function pointer can be called.
                 if let Ok(api) = unsafe { Api::load(&path) } {
-                    return Some(Self { api });
+                    if api.begin.is_some() && api.end.is_some() {
+                        return Some(Self { api });
+                    }
                 }
             }
             None
+        }
+
+        pub fn load(path: &Path) -> Result<Self> {
+            // SAFETY: The administrator names this file as a PC/SC-compatible library.
+            unsafe { Api::load(path) }
+                .map(|api| Self { api })
+                .map_err(|e| format!("Cannot load PC/SC library {}: {e}", path.display()))
         }
         pub fn source(&self) -> &Path {
             &self.api.source
@@ -609,7 +635,10 @@ mod dynamic_pcsc {
     impl Card for DynamicCard {
         fn session(&mut self) -> Result<Box<dyn Session + '_>> {
             // SAFETY: `card` is a live handle owned by this DynamicCard.
-            let status = unsafe { (self.api.begin)(self.card) };
+            let status = self
+                .api
+                .begin
+                .map_or(0, |begin| unsafe { begin(self.card) });
             if status != 0 {
                 return Err(format!("PC/SC error: 0x{:08x}", status as u32));
             }
@@ -628,8 +657,10 @@ mod dynamic_pcsc {
     impl Drop for DynamicSession {
         fn drop(&mut self) {
             // SAFETY: `card` has an active transaction begun before this session was created.
-            unsafe {
-                (self.api.end)(self.card, 0);
+            if let Some(end) = self.api.end {
+                unsafe {
+                    end(self.card, 0);
+                }
             }
         }
     }
@@ -638,10 +669,6 @@ mod dynamic_pcsc {
             let send_pci = IoRequest {
                 protocol: self.protocol,
                 length: std::mem::size_of::<IoRequest>() as Dword,
-            };
-            let mut receive_pci = IoRequest {
-                protocol: 0,
-                length: 0,
             };
             let mut response = [0u8; 4096];
             let mut response_length = response.len() as Dword;
@@ -653,7 +680,8 @@ mod dynamic_pcsc {
                     &send_pci,
                     apdu.as_ptr(),
                     apdu.len() as Dword,
-                    &mut receive_pci,
+                    // The receive PCI is optional; Windows rejects a zero-length one.
+                    std::ptr::null_mut(),
                     response.as_mut_ptr(),
                     &mut response_length,
                 )
@@ -705,6 +733,41 @@ pub trait Backend: Send + Sync {
     fn probe(&self, session: &mut dyn Session, apdu: &[u8]) -> Result<Vec<u8>> {
         session.transmit(apdu)
     }
+}
+/// Lists the readers of an additional PC/SC library alongside those of another backend.
+/// Names are passed through unchanged so they can be copied into the configuration.
+pub struct DualBackend {
+    primary: Arc<dyn Backend>,
+    extra: Arc<dyn Backend>,
+}
+impl DualBackend {
+    pub fn new(primary: Arc<dyn Backend>, extra: Arc<dyn Backend>) -> Self {
+        Self { primary, extra }
+    }
+}
+impl Backend for DualBackend {
+    fn readers(&self) -> Result<Vec<String>> {
+        let extra = self.extra.readers()?;
+        // A stopped smart card service must not take the other readers down with it.
+        let mut names = self.primary.readers().unwrap_or_default();
+        names.retain(|n| !extra.contains(n));
+        names.extend(extra);
+        Ok(names)
+    }
+    fn open(&self, name: &str) -> Result<Box<dyn Card>> {
+        if self.extra.readers()?.iter().any(|n| n == name) {
+            self.extra.open(name)
+        } else {
+            self.primary.open(name)
+        }
+    }
+}
+/// The additional library is picked up from this path below the executable's directory.
+/// It cannot sit next to the executable: Windows would load it as the system WinSCard.dll.
+pub const EXTRA_LIBRARY: [&str; 2] = ["cardlib", "winscard.dll"];
+#[cfg(any(unix, windows))]
+pub fn load_extra_library(path: &std::path::Path) -> Result<Arc<dyn Backend>> {
+    Ok(Arc::new(dynamic_pcsc::Backend::load(path)?))
 }
 pub struct NativeBackend {
     #[cfg(any(unix, windows))]

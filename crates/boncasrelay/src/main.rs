@@ -3,6 +3,8 @@ mod control;
 #[cfg(feature = "tray")]
 mod tray;
 mod web;
+#[cfg(any(unix, windows))]
+use boncasrelay_core::backend::{load_extra_library, DualBackend, EXTRA_LIBRARY};
 use boncasrelay_core::{
     backend::{Backend, MockBackend, NativeBackend, Session},
     classify,
@@ -258,7 +260,27 @@ fn setup(c: Config) -> Result<Option<Arc<Control>>> {
         if let Some(path) = native.detected_library() {
             state.log(format!("Detected PC/SC library: {}", path.display()));
         }
-        Arc::new(native)
+        let native: Arc<dyn Backend> = Arc::new(native);
+        #[cfg(any(unix, windows))]
+        {
+            let extra = std::env::current_exe()
+                .ok()
+                .and_then(|exe| {
+                    exe.parent()
+                        .map(|dir| dir.join(EXTRA_LIBRARY.iter().collect::<std::path::PathBuf>()))
+                })
+                .filter(|path| path.is_file());
+            match extra {
+                Some(path) => {
+                    let extra = load_extra_library(&path)?;
+                    state.log(format!("Loaded PC/SC library: {}", path.display()));
+                    Arc::new(DualBackend::new(native, extra))
+                }
+                None => native,
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
+        native
     };
     if c.list {
         match backend.readers() {
